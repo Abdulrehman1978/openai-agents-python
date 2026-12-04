@@ -5074,6 +5074,7 @@ def _validate_completed_tool_invocations(
     ] = []
     restored_outputs: dict[tuple[str, str], Any] = {}
     uncanonical_call_ids: set[str] = set()
+    retained_call_ids: set[str] = set()
 
     def record_raw_item(
         raw_item: Any,
@@ -5082,6 +5083,7 @@ def _validate_completed_tool_invocations(
         tool_name: str | None = None,
         invocation_role: str | None = None,
         allow_handoff_alternative: bool = False,
+        retained: bool = False,
     ) -> None:
         output_identity = tool_output_identity(raw_item)
         if output_identity is not None:
@@ -5093,6 +5095,8 @@ def _validate_completed_tool_invocations(
         ] = {}
 
         call_identity = tool_invocation_call_id(raw_item)
+        if retained and call_identity is not None and call_identity[1] is not None:
+            retained_call_ids.add(call_identity[1])
         if tool_name is None:
             if call_identity is not None and call_identity[1] is not None:
                 tool_name = resolved_tool_names_by_call_id.get(call_identity[1])
@@ -5143,6 +5147,7 @@ def _validate_completed_tool_invocations(
             tool_lookup_key=getattr(run_item, "tool_lookup_key", None),
             tool_name=getattr(run_item, "tool_name", None),
             invocation_role="handoff" if isinstance(run_item, HandoffCallItem) else None,
+            retained=True,
         )
 
     for run_item in state._generated_items:
@@ -5167,7 +5172,7 @@ def _validate_completed_tool_invocations(
             record_raw_item(raw_item, allow_handoff_alternative=True)
     if isinstance(state._original_input, list):
         for raw_item in state._original_input:
-            record_raw_item(raw_item, allow_handoff_alternative=True)
+            record_raw_item(raw_item, allow_handoff_alternative=True, retained=True)
 
     occurrences_by_call_id: dict[
         str,
@@ -5262,11 +5267,15 @@ def _validate_completed_tool_invocations(
         expected_call = (record.invocation_type, call_id, record.fingerprint)
         expected_output = (record.invocation_type, call_id)
         occurrences = occurrences_by_call_id.get(call_id, [])
+        # A handoff input_filter can strip a completed tool call and its output from active run
+        # items while the raw call remains in model_responses; only require the output when the
+        # call itself is still retained in the restored run items or input.
+        output_required = call_id in retained_call_ids
         if (
             not occurrences
             or call_id in uncanonical_call_ids
             or any(expected_call not in occurrence for occurrence in occurrences)
-            or expected_output not in restored_outputs
+            or (output_required and expected_output not in restored_outputs)
         ):
             raise validation_error_factory(
                 "RunState completed tool invocation does not match a restored tool call "
